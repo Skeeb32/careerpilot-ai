@@ -21,7 +21,7 @@ def test_application_crud_and_isolation():
     r=client.post('/api/v1/applications',headers=h,json={'company':'Acme','role':'Engineer','status':'Applied'}); assert r.status_code==201
     app_id=r.json()['id']
     assert client.delete(f'/api/v1/applications/{app_id}',headers={'Authorization':'Bearer '+other['access_token']}).status_code==404
-    assert len(client.get('/api/v1/applications',headers=h).json())==1
+    assert len(client.get('/api/v1/applications',headers=h).json()['items'])==1
     assert client.delete(f'/api/v1/applications/{app_id}',headers=h).status_code==204
 def test_job_match_and_resume_review_are_labeled_demo():
     h=auth()
@@ -35,3 +35,13 @@ def test_oauth_provider_status_is_explicit_without_credentials():
     assert result.json()=={'google':False,'apple':False}
     assert client.get('/api/v1/auth/oauth/google').status_code==503
     assert client.get('/api/v1/auth/oauth/apple').status_code==503
+def test_application_search_status_pagination_and_timing():
+    headers=auth()
+    for company,status in [('Acme','Applied'),('Acme Design','Interviewing'),('Northstar','Applied')]:
+        assert client.post('/api/v1/applications',headers=headers,json={'company':company,'role':'Designer','status':status}).status_code==201
+    response=client.get('/api/v1/applications?q=acme&status=Applied&limit=1&offset=0',headers=headers)
+    page=response.json()
+    assert page['total']==1 and page['limit']==1 and page['offset']==0 and len(page['items'])==1
+    assert page['items'][0]['company']=='Acme'
+    assert page['by_status']['Applied']==2 and page['by_status']['Interviewing']==1
+    assert 'X-Process-Time' in response.headers and 'Server-Timing' in response.headers

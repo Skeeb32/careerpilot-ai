@@ -2,7 +2,7 @@ from datetime import datetime, timedelta, timezone
 import os, re
 from urllib.parse import urlencode
 from typing import Optional
-from fastapi import FastAPI, Depends, HTTPException, UploadFile, File, Request
+from fastapi import FastAPI, Depends, HTTPException, UploadFile, File, Request, Query
 from fastapi.middleware.cors import CORSMiddleware
 from starlette.middleware.sessions import SessionMiddleware
 from starlette.responses import RedirectResponse
@@ -11,7 +11,7 @@ from fastapi.security import OAuth2PasswordBearer, OAuth2PasswordRequestForm
 from jose import jwt, JWTError
 from passlib.context import CryptContext
 from pydantic import BaseModel, EmailStr, ConfigDict
-from sqlalchemy import create_engine, String, Integer, DateTime, ForeignKey, Text, select, func
+from sqlalchemy import create_engine, String, Integer, DateTime, ForeignKey, Text, select, func, Index
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, sessionmaker, Session
 from sqlalchemy.pool import StaticPool
 
@@ -34,6 +34,7 @@ class User(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime, default=lambda: datetime.now(timezone.utc))
 class Application(Base):
     __tablename__ = "applications"
+    __table_args__ = (Index("ix_applications_user_status_created", "user_id", "status", "created_at"),)
     id: Mapped[int] = mapped_column(primary_key=True)
     user_id: Mapped[int] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), index=True)
     company: Mapped[str] = mapped_column(String(160))
@@ -83,10 +84,25 @@ class AppOut(AppInput):
     id: int
     created_at: datetime
     model_config = ConfigDict(from_attributes=True)
+class ApplicationPage(BaseModel):
+    items: list[AppOut]
+    total: int
+    limit: int
+    offset: int
+    by_status: dict[str, int]
 class AnalyzeInput(BaseModel): resume_text: str; job_description: str = ""
 
 @app.get("/health")
 def health(): return {"status": "ok"}
+@app.middleware("http")
+async def request_timing(request: Request, call_next):
+    import time
+    started = time.perf_counter()
+    response = await call_next(request)
+    elapsed = time.perf_counter() - started
+    response.headers["X-Process-Time"] = f"{elapsed:.4f}"
+    response.headers["Server-Timing"] = f"app;dur={elapsed * 1000:.1f}"
+    return response
 @app.post("/api/v1/auth/register")
 def register(body: Register, s: Session = Depends(db)):
     if len(body.password) < 8: raise HTTPException(422, "Password must be at least 8 characters")
@@ -133,9 +149,21 @@ async def oauth_callback(provider: str, request: Request, s: Session = Depends(d
         return RedirectResponse(f"{frontend}/?oauth_error={provider}")
 @app.get("/api/v1/users/me")
 def me(user: User = Depends(current_user)): return {"id": user.id, "name": user.name, "email": user.email}
-@app.get("/api/v1/applications", response_model=list[AppOut])
-def list_apps(user: User = Depends(current_user), s: Session = Depends(db)):
-    return list(s.scalars(select(Application).where(Application.user_id == user.id).order_by(Application.created_at.desc())))
+@app.get("/api/v1/applications", response_model=ApplicationPage)
+def list_apps(q: str | None = None, status: str | None = None, limit: int = Query(20, ge=1, le=100), offset: int = Query(0, ge=0), user: User = Depends(current_user), s: Session = Depends(db)):
+    query = select(Application).where(Application.user_id == user.id)
+    if status:
+        if status not in {"Interested", "Applied", "Screening", "Interviewing", "Offer", "Rejected", "Withdrawn"}: raise HTTPException(422, "Invalid application status")
+        query = query.where(Application.status == status)
+    if q and q.strip():
+        term = f"%{q.strip()}%"
+        query = query.where((Application.company.ilike(term)) | (Application.role.ilike(term)))
+    total = s.scalar(select(func.count()).select_from(query.subquery())) or 0
+    items = list(s.scalars(query.order_by(Application.created_at.desc(), Application.id.desc()).limit(limit).offset(offset)))
+    counts = {value: 0 for value in ("Interested", "Applied", "Screening", "Interviewing", "Offer", "Rejected", "Withdrawn")}
+    for value, count in s.execute(select(Application.status, func.count()).where(Application.user_id == user.id).group_by(Application.status)):
+        counts[value] = count
+    return {"items": items, "total": total, "limit": limit, "offset": offset, "by_status": counts}
 @app.post("/api/v1/applications", response_model=AppOut, status_code=201)
 def create_app(body: AppInput, user: User = Depends(current_user), s: Session = Depends(db)):
     if body.status not in {"Interested","Applied","Screening","Interviewing","Offer","Rejected","Withdrawn"}: raise HTTPException(422,"Invalid application status")
