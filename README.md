@@ -22,7 +22,7 @@ docker compose up --build
 
 Frontend: http://localhost:5173 · API docs: http://localhost:8000/docs
 
-For frontend-only development, run `cd frontend && npm install && npm run dev`. For backend, create a virtualenv, install `backend/requirements.txt`, then `uvicorn app.main:app --reload --app-dir backend`.
+For frontend-only development, run `cd frontend && npm install && npm run dev`. For backend, create a virtualenv, install `backend/requirements.txt`, then run `cd backend && alembic upgrade head && uvicorn app.main:app --reload`.
 
 ## Configuration
 
