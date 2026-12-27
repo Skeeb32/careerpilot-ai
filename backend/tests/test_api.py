@@ -29,3 +29,9 @@ def test_job_match_and_resume_review_are_labeled_demo():
     assert result['mode']=='demo' and 'python' in result['matched_skills']
     review=client.post('/api/v1/ai/resume-review',headers=h,json={'resume_text':'Software engineer'}).json()
     assert review['mode']=='demo' and 'proprietary ATS' in review['disclaimer']
+def test_oauth_provider_status_is_explicit_without_credentials():
+    result=client.get('/api/v1/auth/oauth/providers')
+    assert result.status_code==200
+    assert result.json()=={'google':False,'apple':False}
+    assert client.get('/api/v1/auth/oauth/google').status_code==503
+    assert client.get('/api/v1/auth/oauth/apple').status_code==503

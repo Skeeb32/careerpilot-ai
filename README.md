@@ -28,6 +28,8 @@ For frontend-only development, run `cd frontend && npm install && npm run dev`. 
 
 Set `DATABASE_URL`, `JWT_SECRET`, `OPENAI_API_KEY` and `OPENAI_MODEL` in `.env`. No API key is required for demo mode. Local demo mode is labeled and uses transparent heuristic feedback, not an AI response.
 
+Email/password, Google, and Apple sign-in are available. To enable Google, set `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET`, and register the callback URL from `.env.example` with Google. To enable Apple, set `APPLE_CLIENT_ID`, `APPLE_CLIENT_SECRET` (the Apple client-secret JWT), and register the callback URL with Apple. Keep provider secrets only in the backend environment. The sign-in screen also offers a sample-data demo workspace without an account.
+
 ## Testing
 
 ```bash

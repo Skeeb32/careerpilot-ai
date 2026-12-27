@@ -1,8 +1,12 @@
 from datetime import datetime, timedelta, timezone
 import os, re
+from urllib.parse import urlencode
 from typing import Optional
-from fastapi import FastAPI, Depends, HTTPException, UploadFile, File
+from fastapi import FastAPI, Depends, HTTPException, UploadFile, File, Request
 from fastapi.middleware.cors import CORSMiddleware
+from starlette.middleware.sessions import SessionMiddleware
+from starlette.responses import RedirectResponse
+from authlib.integrations.starlette_client import OAuth
 from fastapi.security import OAuth2PasswordBearer, OAuth2PasswordRequestForm
 from jose import jwt, JWTError
 from passlib.context import CryptContext
@@ -69,6 +73,10 @@ def owned_app(app_id, user, s):
 app = FastAPI(title="CareerPilot AI API", version="1.0.0", description="Career search workspace API")
 origins = os.getenv("CORS_ORIGINS", "http://localhost:5173").split(",")
 app.add_middleware(CORSMiddleware, allow_origins=origins, allow_credentials=True, allow_methods=["*"], allow_headers=["*"])
+app.add_middleware(SessionMiddleware, secret_key=JWT_SECRET, same_site="lax", https_only=os.getenv("COOKIE_SECURE", "false").lower() == "true")
+oauth = OAuth()
+oauth.register(name="google", client_id=os.getenv("GOOGLE_CLIENT_ID"), client_secret=os.getenv("GOOGLE_CLIENT_SECRET"), server_metadata_url="https://accounts.google.com/.well-known/openid-configuration", client_kwargs={"scope": "openid email profile"})
+oauth.register(name="apple", client_id=os.getenv("APPLE_CLIENT_ID"), client_secret=os.getenv("APPLE_CLIENT_SECRET"), server_metadata_url="https://appleid.apple.com/.well-known/openid-configuration", client_kwargs={"scope": "openid email name"})
 class Register(BaseModel): name: str; email: EmailStr; password: str
 class AppInput(BaseModel): company: str; role: str; status: str = "Interested"; location: str = ""; salary: str = ""; link: str = ""; notes: str = ""
 class AppOut(AppInput):
@@ -90,6 +98,39 @@ def login(form: OAuth2PasswordRequestForm = Depends(), s: Session = Depends(db))
     user = s.scalar(select(User).where(User.email == form.username.lower()))
     if not user or not pwd.verify(form.password, user.password_hash): raise HTTPException(401, "Incorrect email or password")
     return {"access_token": issue_token(user), "token_type": "bearer", "user": {"id": user.id, "name": user.name, "email": user.email}}
+@app.get("/api/v1/auth/oauth/providers")
+def oauth_providers():
+    return {"google": bool(os.getenv("GOOGLE_CLIENT_ID") and os.getenv("GOOGLE_CLIENT_SECRET")), "apple": bool(os.getenv("APPLE_CLIENT_ID") and os.getenv("APPLE_CLIENT_SECRET"))}
+@app.get("/api/v1/auth/oauth/{provider}")
+async def oauth_start(provider: str, request: Request):
+    if provider not in {"google", "apple"}: raise HTTPException(404, "Unsupported sign-in provider")
+    client_id = os.getenv(f"{provider.upper()}_CLIENT_ID")
+    client_secret = os.getenv(f"{provider.upper()}_CLIENT_SECRET")
+    if not client_id or not client_secret: raise HTTPException(503, f"{provider.title()} sign-in is not configured yet")
+    redirect_uri = os.getenv(f"{provider.upper()}_REDIRECT_URI", f"http://localhost:8000/api/v1/auth/oauth/{provider}/callback")
+    return await oauth.create_client(provider).authorize_redirect(request, redirect_uri)
+@app.get("/api/v1/auth/oauth/{provider}/callback")
+async def oauth_callback(provider: str, request: Request, s: Session = Depends(db)):
+    if provider not in {"google", "apple"}: raise HTTPException(404, "Unsupported sign-in provider")
+    client = oauth.create_client(provider)
+    if not client: raise HTTPException(503, f"{provider.title()} sign-in is not configured yet")
+    try:
+        token = await client.authorize_access_token(request)
+        info = token.get("userinfo") or await client.userinfo(token=token)
+        email = str(info.get("email", "")).strip().lower()
+        verified = info.get("email_verified", True)
+        if not email or verified is False: raise ValueError("Provider did not return a verified email address")
+        name = str(info.get("name") or info.get("given_name") or email.split("@", 1)[0]).strip()[:120]
+        user = s.scalar(select(User).where(User.email == email))
+        if not user:
+            user = User(name=name, email=email, password_hash=pwd.hash(os.urandom(32).hex()))
+            s.add(user); s.commit(); s.refresh(user)
+        frontend = os.getenv("FRONTEND_URL", "http://localhost:5173").rstrip("/")
+        fragment = urlencode({"token": issue_token(user), "name": user.name, "email": user.email})
+        return RedirectResponse(f"{frontend}/auth/callback#{fragment}")
+    except Exception:
+        frontend = os.getenv("FRONTEND_URL", "http://localhost:5173").rstrip("/")
+        return RedirectResponse(f"{frontend}/?oauth_error={provider}")
 @app.get("/api/v1/users/me")
 def me(user: User = Depends(current_user)): return {"id": user.id, "name": user.name, "email": user.email}
 @app.get("/api/v1/applications", response_model=list[AppOut])

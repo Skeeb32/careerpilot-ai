@@ -9,6 +9,8 @@ describe('CareerPilot entry screen',()=>{
     localStorage.clear();
     render(<QueryClientProvider client={new QueryClient()}><MemoryRouter><App/></MemoryRouter></QueryClientProvider>);
     expect(screen.getByText('Good to see you.')).toBeTruthy();
-    expect(screen.getByText('Take a look around')).toBeTruthy();
+    expect(screen.getByText('Continue with Google')).toBeTruthy();
+    expect(screen.getByText('Continue with Apple')).toBeTruthy();
+    expect(screen.getByText('Try demo')).toBeTruthy();
   });
 });
